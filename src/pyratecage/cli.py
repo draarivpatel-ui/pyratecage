@@ -14,7 +14,7 @@ from typing import Optional, Sequence
 
 from .errors import RateCageError
 from .ip import extract_client_ip, ip_in_cidr, prepare_trusted_proxies
-from .linter import MAX_CONFIG_BYTES, lint_rate_limit_config
+from .linter import MAX_CONFIG_BYTES, json_nesting_exceeded, lint_rate_limit_config
 
 _CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -120,6 +120,8 @@ def read_config_file(path: str) -> Mapping:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ConfigReadError("config file is not valid UTF-8") from exc
+    if json_nesting_exceeded(text):
+        raise ConfigReadError("config file JSON nesting is too deep")
     try:
         parsed = json.loads(
             text,

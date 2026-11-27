@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from .ip import parse_cidr
 
 MAX_CONFIG_BYTES = 1048576
+MAX_JSON_NESTING_DEPTH = 100
 MAX_KEYS_LIMIT = 1000000
 
 
@@ -44,6 +45,30 @@ def _reject_json_constant(value: str) -> None:
     raise ValueError("non-standard JSON constant " + value)
 
 
+def json_nesting_exceeded(text: str, maximum: int = MAX_JSON_NESTING_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > maximum:
+                return True
+        elif character in "]}":
+            depth = max(0, depth - 1)
+    return False
+
+
 def _load_input(input_value: object) -> Tuple[Optional[object], Optional[str]]:
     if isinstance(input_value, str):
         try:
@@ -52,6 +77,8 @@ def _load_input(input_value: object) -> Tuple[Optional[object], Optional[str]]:
             return None, "configuration is not valid UTF-8 JSON text"
         if encoded_length > MAX_CONFIG_BYTES:
             return None, "configuration JSON is too large"
+        if json_nesting_exceeded(input_value):
+            return None, "configuration JSON nesting is too deep"
         try:
             return (
                 json.loads(

@@ -145,7 +145,7 @@ class TestLintConfigCli(CliFileCase):
         path = self.write("deep.json", '{"a":' * depth + "0" + "}" * depth)
         code, stdout, stderr = invoke(["lint-config", "--config", path])
         self.assertEqual(code, 2)
-        self.assertIn("strict JSON", stderr)
+        self.assertIn("nesting is too deep", stderr)
 
     def test_read_config_returns_mapping(self):
         path = self.write("safe.json", '{"maxKeys":50000}')
