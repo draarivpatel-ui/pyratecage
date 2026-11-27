@@ -34,6 +34,6 @@ jobs:
       - name: Install hash pinned build tooling
         run: python3 -m pip install --require-hashes -r .github/requirements-build.txt
       - name: Build wheel and sdist
-        run: python3 -m build --no-isolation
+        run: python3 -m build
       - name: Check artifact contents
         run: python3 scripts/check_dist.py

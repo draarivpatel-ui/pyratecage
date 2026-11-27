@@ -197,7 +197,7 @@ class TestDocsAndWorkflows(unittest.TestCase):
 
     def test_ci_matrix_and_commands(self):
         text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for token in ("ubuntu-24.04", '"3.9"', '"3.10"', '"3.11"', '"3.12"', '"3.13"', "unittest discover", "python3 -m build --no-isolation", "check_dist.py"):
+        for token in ("ubuntu-24.04", '"3.9"', '"3.10"', '"3.11"', '"3.12"', '"3.13"', "unittest discover", "python3 -m build", "check_dist.py"):
             self.assertIn(token, text)
 
     def test_publish_uses_oidc_not_token(self):
