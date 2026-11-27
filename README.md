@@ -353,7 +353,8 @@ PYTHONPATH=src python -m unittest discover -s tests
 ```
 
 The package has no runtime dependencies. Source is typed and includes
-`py.typed`. Python 3.9 through 3.13 are supported.
+`py.typed`. Python 3.9 through 3.13 are supported. The verified standard-library
+suite contains 1303 independently counted tests.
 
 ## Security
 

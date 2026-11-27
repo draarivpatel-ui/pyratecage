@@ -179,6 +179,21 @@ class TestASGIMiddleware(unittest.TestCase):
         self.assertEqual(response_parts(run_asgi(app, scope))[0]["status"], 200)
         self.assertEqual(response_parts(run_asgi(app, scope))[0]["status"], 429)
 
+    def test_latin1_whitespace_bytes_do_not_smuggle_xff_address(self):
+        app, clock = make(limit=1, trusted_proxies=["10.0.0.0/8"])
+        client = ("10.0.0.8", 1234)
+        first = http_scope([(b"x-forwarded-for", b"\xa0198.51.100.20\xa0")], client)
+        second = http_scope([(b"x-forwarded-for", b"\x85198.51.100.21\x85")], client)
+        self.assertEqual(response_parts(run_asgi(app, first))[0]["status"], 200)
+        self.assertEqual(response_parts(run_asgi(app, second))[0]["status"], 429)
+
+    def test_injected_rate_header_names_are_lowercase(self):
+        app, clock = make()
+        start, body = response_parts(run_asgi(app, http_scope()))
+        names = [name for name, value in start["headers"]]
+        self.assertTrue(names)
+        self.assertEqual(names, [name.lower() for name in names])
+
     def test_existing_rate_headers_are_replaced_not_duplicated(self):
         async def forged_app(scope, receive, send):
             await send(

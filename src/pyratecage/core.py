@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import inspect
 import math
@@ -12,7 +11,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterator, Mapping, Optional, Tuple
 
 from .errors import RateCageError
 from .store import (
@@ -22,6 +21,7 @@ from .store import (
     MAX_STORE_KEY_LENGTH,
     MAX_STORE_TTL_MS,
     MemoryRateStore,
+    _CrossLoopAsyncLock,
 )
 
 CODE = MappingProxyType(
@@ -125,8 +125,11 @@ def _invalid_key(reason: str, *, limit: Optional[int] = None, actual: Optional[i
     _fail(CODE["INVALID_KEY"], reason, limit=limit, actual=actual)
 
 
-def _utf8_len(value: str) -> int:
-    return len(value.encode("utf-8"))
+def _utf8_len(value: str) -> Optional[int]:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
 
 
 def _options_dict(options: object, kwargs: Mapping[str, object], allowed: Tuple[str, ...], label: str) -> Dict[str, object]:
@@ -203,6 +206,8 @@ def validate_user_key(key: object) -> str:
     if _CONTROL_CHARS_RE.search(key):
         _invalid_key("rate limit key must not contain NUL or control characters")
     actual = _utf8_len(key)
+    if actual is None:
+        _invalid_key("rate limit key must be valid UTF-8")
     if actual > MAX_RAW_KEY_BYTES:
         _invalid_key("rate limit key exceeds the maximum raw key size", limit=MAX_RAW_KEY_BYTES, actual=actual)
     return key
@@ -580,8 +585,7 @@ class RateCage:
         self.config = validate_rate_options(options, **kwargs)
         self._locks_guard = threading.Lock()
         self._key_locks: Dict[str, Tuple[threading.Lock, int]] = {}
-        self._async_locks_guard = threading.Lock()
-        self._async_loop_locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._async_fallback_lock = _CrossLoopAsyncLock()
 
     @contextmanager
     def _key_lock(self, key: str) -> Iterator[None]:
@@ -604,15 +608,6 @@ class RateCage:
                     del self._key_locks[key]
                 else:
                     self._key_locks[key] = (current_lock, count - 1)
-
-    def _async_lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        with self._async_locks_guard:
-            lock = self._async_loop_locks.get(loop)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._async_loop_locks[loop] = lock
-            return lock
 
     def _read_and_compute(self, storage_key: str, cost: int, consume: bool) -> Tuple[Dict[str, object], float]:
         now = _validate_now_value(self.config.now())
@@ -655,8 +650,7 @@ class RateCage:
             if callable(update):
                 await _maybe_await(update(storage_key, compute, _ttl_for_config(self.config)))
             else:
-                lock = self._async_lock()
-                async with lock:
+                async with self._async_fallback_lock:
                     current = await _maybe_await(store.get(storage_key))
                     next_state = compute(current)
                     await _maybe_await(store.set(storage_key, next_state, _ttl_for_config(self.config)))

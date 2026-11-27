@@ -140,6 +140,13 @@ class TestLintConfigCli(CliFileCase):
         code, stdout, stderr = invoke(["lint-config", "--config", path])
         self.assertEqual(code, 2)
 
+    def test_deep_json_nesting_rejected_without_crash(self):
+        depth = 1500
+        path = self.write("deep.json", '{"a":' * depth + "0" + "}" * depth)
+        code, stdout, stderr = invoke(["lint-config", "--config", path])
+        self.assertEqual(code, 2)
+        self.assertIn("strict JSON", stderr)
+
     def test_read_config_returns_mapping(self):
         path = self.write("safe.json", '{"maxKeys":50000}')
         parsed = read_config_file(path)
@@ -252,6 +259,12 @@ class TestCheckIpCli(unittest.TestCase):
     def test_unknown_command_exit_two(self):
         code, stdout, stderr = invoke(["unknown"])
         self.assertEqual(code, 2)
+
+    def test_argparse_error_output_is_terminal_neutralized(self):
+        code, stdout, stderr = invoke(["bad\x1b[31m\u202ecommand"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("\x1b", stderr)
+        self.assertNotIn("\u202e", stderr)
 
 
 class TestTerminalNeutralization(unittest.TestCase):

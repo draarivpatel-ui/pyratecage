@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import unittest
 
 from pyratecage import AsyncMemoryRateStore, MemoryRateStore, RateCageError
+from pyratecage.store import _CrossLoopAsyncLock
 
 from _support import ManualClock, add_matrix_tests
 
@@ -299,6 +301,19 @@ class TestStoreSpecificBehavior(unittest.TestCase):
         finally:
             pending.close()
 
+    def test_surrogate_key_is_rejected_without_unicode_crash(self):
+        store = MemoryRateStore()
+        key = "key\udc80"
+        with self.assertRaises(RateCageError) as caught:
+            store.set(key, {"v": 1}, 1000)
+        self.assertEqual(caught.exception.code, "ERR_RATECAGE_INVALID_KEY")
+        with self.assertRaises(RateCageError):
+            store.get(key)
+        with self.assertRaises(RateCageError):
+            store.delete(key)
+        with self.assertRaises(RateCageError):
+            store.update(key, lambda current, now: {"v": 1}, 1000)
+
 
 class TestAsyncMemoryStore(unittest.TestCase):
     def test_async_store_basic_lifecycle(self):
@@ -359,6 +374,87 @@ class TestAsyncMemoryStore(unittest.TestCase):
             self.assertEqual(store.size, 0)
 
         asyncio.run(run())
+
+    def test_cross_loop_synchronous_updates_are_atomic(self):
+        store = AsyncMemoryRateStore()
+        errors = []
+        old_interval = sys.getswitchinterval()
+
+        def updater(current, now):
+            return {"count": (current or {"count": 0})["count"] + 1}
+
+        def worker():
+            async def run():
+                for _ in range(150):
+                    await store.update("key", updater, 10000)
+
+            try:
+                asyncio.run(run())
+            except BaseException as exc:
+                errors.append(exc)
+
+        sys.setswitchinterval(0.000001)
+        try:
+            threads = [threading.Thread(target=worker) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            sys.setswitchinterval(old_interval)
+        self.assertEqual(errors, [])
+
+        async def read_count():
+            return (await store.get("key"))["count"]
+
+        self.assertEqual(asyncio.run(read_count()), 300)
+
+    def test_cancelled_lock_waiter_does_not_block_mutex(self):
+        async def run():
+            lock = _CrossLoopAsyncLock()
+            await lock.acquire()
+            waiter = asyncio.create_task(lock.acquire())
+            await asyncio.sleep(0)
+            waiter.cancel()
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                pass
+            lock.release()
+            await asyncio.wait_for(lock.acquire(), 1)
+            lock.release()
+
+        asyncio.run(run())
+
+    def test_cross_loop_awaitable_updates_are_atomic(self):
+        store = AsyncMemoryRateStore()
+        errors = []
+
+        async def updater(current, now):
+            await asyncio.sleep(0)
+            return {"count": (current or {"count": 0})["count"] + 1}
+
+        def worker():
+            async def run():
+                for _ in range(50):
+                    await store.update("key", updater, 10000)
+
+            try:
+                asyncio.run(run())
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+
+        async def read_count():
+            return (await store.get("key"))["count"]
+
+        self.assertEqual(asyncio.run(read_count()), 100)
 
 
 if __name__ == "__main__":

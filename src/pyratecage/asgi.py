@@ -21,7 +21,7 @@ _Send = Callable[[_Message], Awaitable[None]]
 
 
 def _encode_headers(headers: object) -> List[Tuple[bytes, bytes]]:
-    return [(str(name).encode("latin-1"), str(value).encode("latin-1")) for name, value in headers]
+    return [(str(name).lower().encode("latin-1"), str(value).encode("latin-1")) for name, value in headers]
 
 
 def _filter_response_headers(raw_headers: object, rate_headers: object) -> List[Tuple[bytes, bytes]]:

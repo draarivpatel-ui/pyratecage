@@ -113,6 +113,14 @@ class TestInvalidJson(unittest.TestCase):
     def test_top_level_none(self):
         self.assertEqual(codes(None), ["RATECAGE_INVALID_CONFIG"])
 
+    def test_surrogate_text_is_invalid_json_not_a_unicode_crash(self):
+        self.assertEqual(codes("\udc80"), ["RATECAGE_INVALID_JSON"])
+
+    def test_deep_json_nesting_is_rejected_cleanly(self):
+        depth = 1500
+        text = '{"a":' * depth + "0" + "}" * depth
+        self.assertEqual(codes(text), ["RATECAGE_INVALID_JSON"])
+
 
 class TestMissingAndUnboundedCaps(unittest.TestCase):
     def test_missing_key_cap_warning(self):

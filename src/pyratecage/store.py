@@ -8,8 +8,8 @@ import math
 import re
 import threading
 import time
-from collections import OrderedDict
-from typing import Any, Callable, Dict, Optional, Tuple
+from collections import OrderedDict, deque
+from typing import Callable, Optional, Tuple
 
 from .errors import RateCageError
 
@@ -46,8 +46,11 @@ def _integer_option(value: object, fallback: int, minimum: int, maximum: int, fi
     return int(value)
 
 
-def _utf8_len(value: str) -> int:
-    return len(value.encode("utf-8"))
+def _utf8_len(value: str) -> Optional[int]:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
 
 
 def validate_store_key(key: object, max_key_length: int) -> str:
@@ -56,9 +59,99 @@ def validate_store_key(key: object, max_key_length: int) -> str:
     if _CONTROL_CHARS_RE.search(key):
         _fail(CODE_INVALID_KEY, "rate store key must not contain NUL or control characters")
     actual = _utf8_len(key)
+    if actual is None:
+        _fail(CODE_INVALID_KEY, "rate store key must be valid UTF-8")
     if actual > max_key_length:
         _fail(CODE_INVALID_KEY, "rate store key exceeds max_key_length", limit=max_key_length, actual=actual)
     return key
+
+
+class _CrossLoopLockWaiter:
+    __slots__ = ("loop", "future", "queued", "woken", "handoff_released")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future) -> None:
+        self.loop = loop
+        self.future = future
+        self.queued = False
+        self.woken = False
+        self.handoff_released = False
+
+
+class _CrossLoopAsyncLock:
+    """Loop-independent asyncio mutex used for cross-thread store serialization."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locked = False
+        self._waiters = deque()
+
+    @staticmethod
+    def _wake(lock: "_CrossLoopAsyncLock", waiter: _CrossLoopLockWaiter) -> None:
+        if waiter.future.done():
+            lock._release_handoff(waiter)
+            return
+        waiter.future.set_result(True)
+
+    async def acquire(self) -> None:
+        loop = asyncio.get_running_loop()
+        with self._guard:
+            if not self._locked:
+                self._locked = True
+                return
+        future = loop.create_future()
+        waiter = _CrossLoopLockWaiter(loop, future)
+        with self._guard:
+            if not self._locked:
+                self._locked = True
+                return
+            self._waiters.append(waiter)
+            waiter.queued = True
+        try:
+            await future
+        except BaseException:
+            with self._guard:
+                if waiter.queued:
+                    try:
+                        self._waiters.remove(waiter)
+                    except ValueError:
+                        pass
+                    waiter.queued = False
+            if waiter.woken:
+                self._release_handoff(waiter)
+            raise
+
+    def _release_handoff(self, waiter: _CrossLoopLockWaiter) -> None:
+        with self._guard:
+            if waiter.handoff_released:
+                return
+            waiter.handoff_released = True
+        self.release()
+
+    def release(self) -> None:
+        with self._guard:
+            if not self._locked:
+                raise RuntimeError("cross-loop lock released while unlocked")
+            while self._waiters:
+                waiter = self._waiters.popleft()
+                waiter.queued = False
+                if waiter.future.done():
+                    continue
+                waiter.woken = True
+                try:
+                    waiter.loop.call_soon_threadsafe(self._wake, self, waiter)
+                except RuntimeError:
+                    waiter.woken = False
+                    continue
+                return
+            self._locked = False
+
+    async def __aenter__(self) -> "_CrossLoopAsyncLock":
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> bool:
+        self.release()
+        return False
 
 
 def validate_ttl(ttl_ms: object) -> int:
@@ -239,8 +332,8 @@ class AsyncMemoryRateStore:
     """Async facade over the same bounded LRU semantics.
 
     Async methods are cancellation-safe for ordinary use. The update path uses
-    an asyncio lock per event loop so asynchronous callers cannot interleave a
-    read-modify-write cycle.
+    a loop-independent asyncio lock so callers cannot interleave a
+    read-modify-write cycle, even across event loops in different threads.
     """
 
     def __init__(
@@ -257,8 +350,7 @@ class AsyncMemoryRateStore:
             now=now,
             prune_scan_limit=prune_scan_limit,
         )
-        self._loop_locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
-        self._loop_locks_guard = threading.Lock()
+        self._update_lock = _CrossLoopAsyncLock()
 
     @property
     def max_keys(self) -> int:
@@ -272,15 +364,6 @@ class AsyncMemoryRateStore:
     def size(self) -> int:
         return self._store.size
 
-    def _loop_lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        with self._loop_locks_guard:
-            lock = self._loop_locks.get(loop)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._loop_locks[loop] = lock
-            return lock
-
     async def get(self, key: object) -> Optional[object]:
         return self._store.get(key)
 
@@ -292,7 +375,7 @@ class AsyncMemoryRateStore:
         if not callable(updater):
             _invalid_input("store updater must be a function")
         ttl = validate_ttl(ttl_ms)
-        async with self._loop_lock():
+        async with self._update_lock:
             current = self._store.get(key)
             now = self._store.now_ms()
             updated = updater(clone_store_value(current), now)

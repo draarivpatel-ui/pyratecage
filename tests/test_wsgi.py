@@ -114,6 +114,16 @@ class TestWSGIMiddleware(unittest.TestCase):
         self.assertEqual(run_wsgi(app, first)["status"], "200 OK")
         self.assertEqual(run_wsgi(app, second)["status"], "200 OK")
 
+    def test_nonstring_xff_blocks_forwarded_fallback(self):
+        app, limiter, clock = make(limit=1, trusted_proxies=["10.0.0.0/8"])
+        environ = {
+            "REMOTE_ADDR": "10.0.0.8",
+            "HTTP_X_FORWARDED_FOR": ["198.51.100.20"],
+            "HTTP_FORWARDED": "for=198.51.100.20",
+        }
+        self.assertEqual(run_wsgi(app, environ)["status"], "200 OK")
+        self.assertEqual(run_wsgi(app, environ)["status"], "429 Too Many Requests")
+
     def test_missing_socket_uses_shared_unidentified_bucket(self):
         app, limiter, clock = make(limit=1)
         self.assertEqual(run_wsgi(app, {})["status"], "200 OK")

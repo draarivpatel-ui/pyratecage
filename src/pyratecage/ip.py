@@ -68,8 +68,15 @@ def _has_control_chars(value: str) -> bool:
     return bool(_CONTROL_CHARS_RE.search(value))
 
 
-def _utf8_len(value: str) -> int:
-    return len(value.encode("utf-8"))
+def _utf8_len(value: str) -> Optional[int]:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
+
+
+def _strip_header_spaces(value: str) -> str:
+    return value.strip(" ")
 
 
 def _parse_ipv4_strict(text: str) -> Optional[ParsedIP]:
@@ -107,6 +114,41 @@ def _reject_noncanonical_ipv4_tail(text: str) -> bool:
     return _parse_ipv4_strict(tail) is None
 
 
+def _ipv6_text_from_packed(packed: bytes) -> str:
+    if len(packed) != 16:
+        raise ValueError("packed IPv6 representation must contain 16 bytes")
+    groups = [int.from_bytes(packed[index : index + 2], "big") for index in range(0, 16, 2)]
+    best_start = -1
+    best_length = 0
+    current_start = -1
+    current_length = 0
+    for index, group in enumerate(groups):
+        if group == 0:
+            if current_start == -1:
+                current_start = index
+                current_length = 1
+            else:
+                current_length += 1
+            if current_length > best_length:
+                best_start = current_start
+                best_length = current_length
+        else:
+            current_start = -1
+            current_length = 0
+    if best_length < 2:
+        return ":".join(format(group, "x") for group in groups)
+    end = best_start + best_length
+    left = ":".join(format(group, "x") for group in groups[:best_start])
+    right = ":".join(format(group, "x") for group in groups[end:])
+    if not left and not right:
+        return "::"
+    if not left:
+        return "::" + right
+    if not right:
+        return left + "::"
+    return left + "::" + right
+
+
 def _parse_ipv6_strict(text: str) -> Optional[Tuple[int, str, bool]]:
     if len(text) > 45 or "%" in text or "[" in text or "]" in text:
         return None
@@ -119,7 +161,7 @@ def _parse_ipv6_strict(text: str) -> Optional[Tuple[int, str, bool]]:
     mapped = parsed.ipv4_mapped
     if mapped is not None:
         return int(mapped), str(mapped), True
-    return int(parsed), parsed.compressed, False
+    return int(parsed), _ipv6_text_from_packed(parsed.packed), False
 
 
 def parse_ip_strict(value: object) -> ParsedIP:
@@ -170,7 +212,7 @@ def _ipv4_text(value: int) -> str:
 
 
 def _ipv6_text(value: int) -> str:
-    return ipaddress.IPv6Address(value).compressed
+    return _ipv6_text_from_packed(ipaddress.IPv6Address(value).packed)
 
 
 def _read_ipv6_prefix(value: object, fallback: Union[int, bool], field: str = "ipv6_prefix") -> Union[int, bool]:
@@ -351,11 +393,12 @@ def _strip_optional_brackets(token: str) -> Optional[str]:
 def _parse_x_forwarded_for(header: object, max_bytes: int) -> Optional[List[ParsedIP]]:
     if not isinstance(header, str):
         return None
-    if not header or _utf8_len(header) > max_bytes or _has_control_chars(header):
+    header_len = _utf8_len(header)
+    if not header or header_len is None or header_len > max_bytes or _has_control_chars(header):
         return None
     tokens: List[ParsedIP] = []
     for raw_token in header.split(","):
-        trimmed = raw_token.strip()
+        trimmed = _strip_header_spaces(raw_token)
         if not trimmed:
             return None
         unbracketed = _strip_optional_brackets(trimmed)
@@ -457,14 +500,14 @@ def _parse_forwarded_element(element: str) -> Optional[ParsedIP]:
         return None
     found: Optional[ParsedIP] = None
     for parameter in parameters:
-        trimmed = parameter.strip()
+        trimmed = _strip_header_spaces(parameter)
         if not trimmed:
             return None
         equals_index = trimmed.find("=")
         if equals_index <= 0:
             return None
-        name = trimmed[:equals_index].strip().lower()
-        value = trimmed[equals_index + 1 :].strip()
+        name = _strip_header_spaces(trimmed[:equals_index]).lower()
+        value = _strip_header_spaces(trimmed[equals_index + 1 :])
         if not _HEADER_PARAM_NAME_RE.match(name) or not value:
             return None
         if name != "for":
@@ -487,7 +530,8 @@ def _parse_forwarded_element(element: str) -> Optional[ParsedIP]:
 def _parse_forwarded(header: object, max_bytes: int) -> Optional[List[ParsedIP]]:
     if not isinstance(header, str):
         return None
-    if not header or _utf8_len(header) > max_bytes or _has_control_chars(header):
+    header_len = _utf8_len(header)
+    if not header or header_len is None or header_len > max_bytes or _has_control_chars(header):
         return None
     elements = _split_outside_quotes(header, ",")
     if elements is None:

@@ -49,6 +49,8 @@ XFF_MALFORMED = [
     "198.51.100.20\n",
     "198.51.100.20\r",
     "198.51.100.20,not-ip",
+    "\u00a0198.51.100.20\u00a0",
+    "\x85198.51.100.20\x85",
 ]
 
 XFF_NON_STRING = [None, 0, 1, True, False, [], {}, object()]
@@ -117,6 +119,10 @@ FORWARDED_INVALID = [
     "for=198.51.100.20\n",
     "proto=https;for",
     "proto=https;for=",
+    "\u00a0for=198.51.100.20\u00a0",
+    "for\u00a0=198.51.100.20",
+    "for=\u00a0198.51.100.20\u00a0",
+    "for=198.51.100.20\udc80",
 ]
 
 INVALID_EXTRACTION_OPTIONS = [
@@ -378,6 +384,23 @@ class TestExtractionSpecificBehavior(unittest.TestCase):
     def test_invalid_socket_value_raises(self):
         with self.assertRaises(RateCageError):
             extract_client_ip("0177.0.0.1")
+
+    def test_surrogate_xff_fails_closed_without_unicode_crash(self):
+        self.assertEqual(
+            extract_client_ip(
+                "10.0.0.8",
+                "198.51.100.20\udc80",
+                forwarded="for=198.51.100.20",
+                trusted_proxies=TRUST10,
+            ),
+            "10.0.0.8",
+        )
+
+    def test_surrogate_forwarded_fails_closed_without_unicode_crash(self):
+        self.assertEqual(
+            extract_client_ip("10.0.0.8", forwarded="for=198.51.100.20\udc80", trusted_proxies=TRUST10),
+            "10.0.0.8",
+        )
 
 
 if __name__ == "__main__":

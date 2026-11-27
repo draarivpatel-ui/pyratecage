@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Mapping, Optional, Tuple
+from typing import Mapping, Optional
 
-from .core import RateCage, create_rate_limiter
+from .core import create_rate_limiter
 from .errors import RateCageError
 from .ip import extract_client_ip, validate_forwarding_options
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _utf8_len(value: str) -> int:
-    return len(value.encode("utf-8"))
+def _utf8_len(value: str) -> Optional[int]:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
 
 
 def validate_limiter(limiter: object) -> object:
@@ -28,7 +31,8 @@ def validate_limiter(limiter: object) -> object:
 def validate_key_prefix(value: object) -> str:
     if value is None:
         return "ip"
-    if not isinstance(value, str) or not value or _utf8_len(value) > 64 or _CONTROL_CHARS_RE.search(value):
+    length = _utf8_len(value) if isinstance(value, str) else None
+    if not isinstance(value, str) or not value or length is None or length > 64 or _CONTROL_CHARS_RE.search(value):
         raise RateCageError(
             "ERR_RATECAGE_INVALID_OPTIONS",
             "key_prefix must be a non-empty string of at most 64 bytes without control characters",
@@ -40,7 +44,8 @@ def validate_key_prefix(value: object) -> str:
 def validate_message(value: object) -> str:
     if value is None:
         return "Too many requests"
-    if not isinstance(value, str) or not value or _utf8_len(value) > 200 or _CONTROL_CHARS_RE.search(value):
+    length = _utf8_len(value) if isinstance(value, str) else None
+    if not isinstance(value, str) or not value or length is None or length > 200 or _CONTROL_CHARS_RE.search(value):
         raise RateCageError(
             "ERR_RATECAGE_INVALID_OPTIONS",
             "message must be a short string without control characters",

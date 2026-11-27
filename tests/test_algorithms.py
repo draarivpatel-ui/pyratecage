@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import sys
 import threading
 import unittest
 
@@ -430,6 +431,16 @@ class TestTokenBucket(unittest.TestCase):
         self.assertEqual(decision.remaining, 1)
 
 
+class TestUnicodeKeyValidation(unittest.TestCase):
+    def test_surrogate_key_is_rejected_without_unicode_crash(self):
+        limiter = create_rate_limiter(now=ManualClock())
+        with self.assertRaises(RateCageError) as caught:
+            limiter.consume("key\udc80")
+        self.assertEqual(caught.exception.code, "ERR_RATECAGE_INVALID_KEY")
+        with self.assertRaises(RateCageError):
+            limiter.peek("key\udc80")
+
+
 class TestKeysAndHeaders(unittest.TestCase):
     def test_direct_key_is_namespaced(self):
         self.assertEqual(create_rate_limit_key("ratecage", "abc"), "ratecage:abc")
@@ -569,6 +580,34 @@ class TestAsyncLimiter(unittest.TestCase):
             self.assertFalse(decision.allowed)
 
         asyncio.run(run())
+
+    def test_async_fallback_store_is_atomic_across_event_loops(self):
+        store = DictStore()
+        limiter = create_rate_limiter(limit=10000, window_ms=1000, now=ManualClock(), store=store)
+        errors = []
+        old_interval = sys.getswitchinterval()
+
+        def worker():
+            async def run():
+                for _ in range(100):
+                    await limiter.aconsume("key")
+
+            try:
+                asyncio.run(run())
+            except BaseException as exc:
+                errors.append(exc)
+
+        sys.setswitchinterval(0.000001)
+        try:
+            threads = [threading.Thread(target=worker) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            sys.setswitchinterval(old_interval)
+        self.assertEqual(errors, [])
+        self.assertEqual(store.data["ratecage:key"]["c"], 200.0)
 
 
 if __name__ == "__main__":

@@ -111,7 +111,16 @@ class TestRepositoryHygiene(unittest.TestCase):
             self.assertIn(token, text)
 
     def test_no_bytecode_in_repository_file_set(self):
-        offenders = [str(path) for path in repo_files() if "__pycache__" in str(path) or str(path).endswith((".pyc", ".pyo"))]
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        names = [os.fsdecode(encoded) for encoded in result.stdout.split(b"\x00") if encoded]
+        offenders = [name for name in names if "__pycache__" in name or name.endswith((".pyc", ".pyo"))]
         self.assertEqual(offenders, [])
 
 

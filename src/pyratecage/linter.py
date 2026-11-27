@@ -46,7 +46,11 @@ def _reject_json_constant(value: str) -> None:
 
 def _load_input(input_value: object) -> Tuple[Optional[object], Optional[str]]:
     if isinstance(input_value, str):
-        if len(input_value.encode("utf-8")) > MAX_CONFIG_BYTES:
+        try:
+            encoded_length = len(input_value.encode("utf-8"))
+        except UnicodeEncodeError:
+            return None, "configuration is not valid UTF-8 JSON text"
+        if encoded_length > MAX_CONFIG_BYTES:
             return None, "configuration JSON is too large"
         try:
             return (
