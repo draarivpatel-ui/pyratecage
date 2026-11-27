@@ -4,28 +4,36 @@ on:
   push:
   pull_request:
 
+permissions: {}
+
 jobs:
   test:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run unit tests
-        run: PYTHONPATH=src python -m unittest discover -s tests
+        run: PYTHONPATH=src python3 -m unittest discover -s tests
       - name: Run CLI smoke checks
         run: |
-          PYTHONPATH=src python -m pyratecage check-ip --socket 10.0.0.8 --xff "198.51.100.20, 10.0.0.9" --trust 10.0.0.0/8 --json
+          PYTHONPATH=src python3 -m pyratecage check-ip --socket 10.0.0.8 --xff "198.51.100.20, 10.0.0.9" --trust 10.0.0.0/8 --json
           printf '{"maxKeys":50000,"trustedProxies":["10.0.0.0/8"]}' > /tmp/pyratecage-ci-config.json
-          PYTHONPATH=src python -m pyratecage lint-config --config /tmp/pyratecage-ci-config.json --json
-      - name: Install build tool
-        run: python -m pip install --upgrade pip build
-      - name: Build wheel and sdist in isolation
-        run: python -m build
+          PYTHONPATH=src python3 -m pyratecage lint-config --config /tmp/pyratecage-ci-config.json --json
+      - name: Install hash pinned build tooling
+        run: python3 -m pip install --require-hashes -r .github/requirements-build.txt
+      - name: Build wheel and sdist
+        run: python3 -m build --no-isolation
       - name: Check artifact contents
-        run: python scripts/check_dist.py
+        run: python3 scripts/check_dist.py
