@@ -75,6 +75,26 @@ class TestLintConfigCli(CliFileCase):
         self.assertIn("RATECAGE_IPV6_HOST_BUCKET_BYPASS", found)
         self.assertIn("RATECAGE_FAIL_OPEN_STORE", found)
 
+    def test_lint_output_never_echoes_secret_config_values(self):
+        marker = "unit-test-config-secret-value"
+        config = json.dumps({
+            "maxKeys": marker,
+            "trustedProxies": [marker],
+            "algorithm": marker,
+            "cost": marker,
+            "onStoreError": "allow",
+        })
+        path = self.write("secret-values.json", config)
+        for extra in ([], ["--json"]):
+            code, stdout, stderr = invoke(["lint-config", "--config", path] + extra)
+            self.assertEqual(code, 1)
+            self.assertNotIn(marker, stdout)
+            self.assertNotIn(marker, stderr)
+        _, stdout, _ = invoke(["lint-config", "--config", path, "--json"])
+        payload = json.loads(stdout)
+        self.assertGreater(len(payload["findings"]), 0)
+        self.assertNotIn(marker, json.dumps(payload, sort_keys=True))
+
     def test_missing_file_exit_two(self):
         code, stdout, stderr = invoke(["lint-config", "--config", str(self.root / "missing.json")])
         self.assertEqual(code, 2)
